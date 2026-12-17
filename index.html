@@ -1773,6 +1773,7 @@ const PLAN_DEFAULT = {
   filial:10000, living:20000, rent:15000, mgmtFee:5000, credit:10000, creditEnd:'2029-12', inflation:0.02,
   dca009816:30000, dca00687B:10000,
   cash:2400000, pledge:1500000, pledgeRate:0.02, pledgeDue:'2027-04',
+  pledge2:0, pledge2Start:'2026-12', pledge2Due:'2027-06', pledge2Rate:0.02,
   eqGrowth:0.05, smciGrowth:0, cashRate:0.015, rsuBondYield:0.045,
   loan:22030000, rate:0.025, years:35, delivery:'2030-12', firstPay:'2031-01',
   closingCost:600000, reno:1500000, stopReinvestAfterDelivery:false,
@@ -1797,7 +1798,8 @@ const PLAN_FIELDS = [
   ['孝親費／月','filial','num'], ['日常開銷／月','living','num'], ['房租／月（交屋前）','rent','num'], ['管理費／月（交屋後）','mgmtFee','num'],
   ['信貸／月','credit','num'], ['信貸最後一期','creditEnd','month'], ['孝親＋日常通膨','inflation','pct'],
   ['定期定額 009816／月','dca009816','num'], ['定期定額 00687B／月','dca00687B','num'],
-  ['目前現金','cash','num'], ['質押借款','pledge','num'], ['質押利息（整期）','pledgeRate','pct'], ['質押到期月','pledgeDue','month'],
+  ['目前現金','cash','num'], ['質押借款（目前未還）','pledge','num'], ['質押利息（整期）','pledgeRate','pct'], ['質押到期月','pledgeDue','month'],
+  ['第二筆質押（新借）','pledge2','num'], ['第二筆借款月','pledge2Start','month'], ['第二筆到期月','pledge2Due','month'], ['第二筆利息（整期）','pledge2Rate','pct'],
   ['股票年報酬','eqGrowth','pct'], ['SMCI/SMCX 年報酬','smciGrowth','pct'], ['現金年利率','cashRate','pct'], ['配股債券殖利率','rsuBondYield','pct'],
   ['銀行貸款金額','loan','num'], ['房貸利率','rate','pct'], ['貸款年期','years','num'],
   ['交屋月','delivery','month'], ['房貸首繳月','firstPay','month'], ['交屋稅費代書','closingCost','num'], ['裝潢','reno','num'],
@@ -1842,6 +1844,7 @@ function simulatePlan(p){
   const deliv = ymIdx(p.delivery), first = ymIdx(p.firstPay);
   const end = Math.max(deliv + 12, start + 1);
   const creditEnd = ymIdx(p.creditEnd), pledgeDue = ymIdx(p.pledgeDue);
+  const p2Start = ymIdx(p.pledge2Start), p2Due = ymIdx(p.pledge2Due);
 
   // 1. 用目前持股（即時股價）建立起點
   const H = [];
@@ -1896,6 +1899,8 @@ function simulatePlan(p){
   };
 
   let cash = +p.cash || 0, pledge = +p.pledge || 0, infl = 1, shortfall = 0;
+  // 第二筆質押：借款月在今天以前＝已借（錢已算在現金裡），否則在借款月入帳
+  let pledge2 = (+p.pledge2 > 0 && p2Start < start) ? +p.pledge2 : 0;
   const rows = [];
   for(let i = start; i <= end; i++){
     const y = Math.floor(i/12), m = i % 12 + 1;
@@ -1923,11 +1928,13 @@ function simulatePlan(p){
     let dca = 0;
     dcaTargets.forEach(([h, a]) => { if(a > 0){ h.v += a; dca += a; } });
     const house = pay[i] || 0;
-    let pledgeRepay = 0;
-    if(pledge > 0 && i >= pledgeDue){ pledgeRepay = pledge * (1 + p.pledgeRate); pledge = 0; }
+    let pledgeRepay = 0, pledgeIn = 0;
+    if(pledge > 0 && i >= pledgeDue){ pledgeRepay += pledge * (1 + p.pledgeRate); pledge = 0; }
+    if(+p.pledge2 > 0 && i === Math.max(p2Start, start) && p2Start >= start){ pledgeIn = +p.pledge2; pledge2 = +p.pledge2; }
+    if(pledge2 > 0 && i >= p2Due){ pledgeRepay += pledge2 * (1 + p.pledge2Rate); pledge2 = 0; }
     const mort = i >= first ? pmt : 0;
 
-    const net = salary - p.insurance - p.taxMonthly + rsuCash + divCash - living - dca - house - pledgeRepay - mort;
+    const net = salary - p.insurance - p.taxMonthly + rsuCash + divCash + pledgeIn - living - dca - house - pledgeRepay - mort;
     cash += net;
     let sold = 0;
     if(cash < 0){
@@ -1939,8 +1946,8 @@ function simulatePlan(p){
     const bonds = H.filter(isBond).reduce((s,h) => s + h.v, 0);
     const equity = H.filter(h => !isBond(h)).reduce((s,h) => s + h.v, 0);
     rows.push({ i, month: ymLabel(i), y, m, salary, insurance: p.insurance, rsu, rsuCash, rsuToBond, divCash, divRe,
-      tax: p.taxMonthly, living, dca, house, pledgeRepay, mort, net, sold, cash, bonds, equity,
-      total: cash + bonds + equity - pledge, bonusExtra: salary - sal, base: sal });
+      tax: p.taxMonthly, living, dca, house, pledgeRepay: pledgeRepay - pledgeIn, mort, net, sold, cash, bonds, equity,
+      total: cash + bonds + equity - pledge - pledge2, bonusExtra: salary - sal, base: sal });
   }
   return { rows, pmt, start, deliv, first, startValue, startCash: +p.cash || 0, shortfall, rsuPx };
 }
@@ -1964,7 +1971,7 @@ function renderPlan(){
   document.getElementById('planEqG').textContent = (p.eqGrowth*100).toFixed(1).replace(/\.0$/,'');
   document.getElementById('planSmciG').textContent = (p.smciGrowth*100).toFixed(1).replace(/\.0$/,'');
   document.getElementById('planSub').textContent =
-    `起點：持股 NT$ ${fmt(sim.startValue)}（即時股價、匯率 ${state.fx}）＋現金 NT$ ${fmt(sim.startCash)}` + (p.pledge > 0 ? `，質押 NT$ ${fmt(p.pledge)}` : '');
+    `起點：持股 NT$ ${fmt(sim.startValue)}（即時股價、匯率 ${state.fx}）＋現金 NT$ ${fmt(sim.startCash)}` + (p.pledge > 0 ? `，質押 NT$ ${fmt(p.pledge)}` : '') + (+p.pledge2 > 0 ? `，${p.pledge2Start} 再質押 NT$ ${fmt(p.pledge2)}` : '');
 
   const unpaid = (p.payments || []).filter(x => !x.paid).reduce((s,x) => s + (+x.amount||0), 0);
   const alertEl = document.getElementById('planAlert');
@@ -1990,6 +1997,7 @@ function renderPlan(){
   const items = (p.payments || []).map(x => ({ month:x.month, label:x.label, amount:+x.amount||0, paid:!!x.paid }));
   if(+p.closingCost || +p.reno) items.push({ month:p.delivery, label:'交屋稅費＋裝潢（估）', amount:(+p.closingCost||0)+(+p.reno||0), paid:false });
   if(p.pledge > 0) items.push({ month:p.pledgeDue, label:'質押到期還款', amount:p.pledge*(1+p.pledgeRate), paid:false });
+  if(+p.pledge2 > 0) items.push({ month:p.pledge2Due, label:'第二筆質押到期還款', amount:p.pledge2*(1+p.pledge2Rate), paid:false });
   items.sort((a,b) => ymIdx(a.month) - ymIdx(b.month));
   const payHtml = items.map(x =>
     `<tr class="${x.paid?'paid':''}"><td>${x.month}</td><td style="text-align:left;">${x.label}</td><td>${wan0(x.amount)} 萬</td><td>${x.paid ? '已付' : soldNote(at(Math.max(ymIdx(x.month), sim.start)))}</td></tr>`
